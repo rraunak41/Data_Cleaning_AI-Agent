@@ -1,7 +1,7 @@
 """
 ai_agent.py
 ------------------
-Thin wrapper around the OpenAI API that turns dataset metadata into
+Thin wrapper around Groq and OpenAI-compatible APIs that turns dataset metadata into
 plain-English insights. If no valid API key is configured, every
 function falls back to a simple rule-based summary instead of crashing
 the app — this is the "graceful degradation" the assignment asks for.
@@ -13,26 +13,58 @@ from typing import Any, Dict
 import pandas as pd
 from dotenv import load_dotenv
 
-load_dotenv()
+from pathlib import Path
 
-MODEL_NAME = "gpt-4o-mini"
+load_dotenv(Path(__file__).resolve().parents[1] / ".env")
+
+
+def provider_config():
+    for provider, variable, model, url in (
+        ("Groq", "GROQ_API_KEY", "openai/gpt-oss-20b", "https://api.groq.com/openai/v1"),
+        ("OpenAI", "OPENAI_API_KEY", "gpt-4o-mini", "https://api.openai.com/v1"),
+    ):
+        key = os.getenv(variable, "").strip()
+        if key and key.lower() not in ("your_openai_api_key_here", "your_groq_api_key_here"):
+            return provider, key, os.getenv(provider.upper() + "_MODEL") or model, url
+    return None, None, None, None
+
+
+MODEL_NAME = provider_config()[2]
 
 
 def _get_client():
-    """Return an OpenAI client, or None if no API key is configured."""
-    api_key = os.getenv("OPENAI_API_KEY")
-    if not api_key or api_key.strip() in ("", "your_openai_api_key_here"):
+    provider, key, _, url = provider_config()
+    if not key:
         return None
-    try:
-        from openai import OpenAI
-        return OpenAI(api_key=api_key)
-    except Exception:
-        return None
+    from openai import OpenAI
+    return OpenAI(api_key=key, base_url=url, timeout=30.0, max_retries=0)
+
+
+def _complete(prompt, temperature, max_tokens):
+    client = _get_client()
+    if client is None:
+        raise ValueError("No API key configured")
+    response = client.chat.completions.create(
+        model=provider_config()[2],
+        messages=[{"role": "user", "content": prompt}],
+        temperature=temperature,
+        max_tokens=max_tokens,
+    )
+    answer = response.choices[0].message.content
+    if not answer or not answer.strip():
+        raise ValueError("Empty model response")
+    return answer.strip()
+
+
+def _safe_error(exc):
+    # Do not expose credentials or raw HTTP response bodies in the UI.
+    status = getattr(exc, "status_code", None)
+    return type(exc).__name__ + (f" (HTTP {status})" if status else "")
 
 
 def _fallback_audit(metadata: Dict[str, Any]) -> str:
     """Rule-based summary used when the OpenAI API is unavailable."""
-    lines = ["[Fallback mode — no OpenAI API key configured]", ""]
+    lines = ["[Fallback mode — LLM unavailable; deterministic report]", ""]
     lines.append(f"- Rows: {metadata.get('initial_rows')} -> {metadata.get('final_rows')}")
     lines.append(f"- Duplicates removed: {metadata.get('duplicates_dropped')}")
     lines.append(
@@ -46,10 +78,6 @@ def _fallback_audit(metadata: Dict[str, Any]) -> str:
 def generate_data_audit_summary(metadata: Dict[str, Any], sample_df: pd.DataFrame) -> str:
     """Produce an executive-style summary of the cleaning pass. Uses the
     LLM when available, otherwise a deterministic fallback."""
-    client = _get_client()
-    if client is None:
-        return _fallback_audit(metadata)
-
     sample_preview = sample_df.head(5).to_dict(orient="records")
 
     prompt = f"""
@@ -64,19 +92,13 @@ were handled, and one practical observation about the data quality.
 """
 
     try:
-        response = client.chat.completions.create(
-            model=MODEL_NAME,
-            messages=[{"role": "user", "content": prompt}],
-            temperature=0.4,
-            max_tokens=300,
-        )
-        return response.choices[0].message.content.strip()
+        return _complete(prompt, 0.4, 1200)
     except Exception as exc:
-        return _fallback_audit(metadata) + f"\n\n[AI call failed, showing fallback. Error: {exc}]"
+        return _fallback_audit(metadata) + f"\n\n[AI call failed, showing fallback. Error: {_safe_error(exc)}]"
 
 
 def _fallback_recommendations(df_profile: Dict[str, Any]) -> str:
-    lines = ["[Fallback mode — no OpenAI API key configured]", ""]
+    lines = ["[Fallback mode — LLM unavailable; deterministic report]", ""]
     for col, info in df_profile.items():
         lines.append(f"- {col}: dtype={info.get('dtype')}, missing={info.get('missing_pct')}%")
     lines.append("\nGeneral suggestion: scale numeric features, one-hot encode low-cardinality "
@@ -87,10 +109,6 @@ def _fallback_recommendations(df_profile: Dict[str, Any]) -> str:
 def recommend_cleaning_strategies(df_profile: Dict[str, Any]) -> str:
     """Given a per-column profile (dtype, missing %, cardinality, etc.),
     ask the LLM for tailored preprocessing recommendations."""
-    client = _get_client()
-    if client is None:
-        return _fallback_recommendations(df_profile)
-
     prompt = f"""
 You are a senior data engineer. Given this column-level profile of a
 dataset, suggest concrete preprocessing steps per column (imputation
@@ -101,15 +119,9 @@ Column profile: {df_profile}
 """
 
     try:
-        response = client.chat.completions.create(
-            model=MODEL_NAME,
-            messages=[{"role": "user", "content": prompt}],
-            temperature=0.3,
-            max_tokens=350,
-        )
-        return response.choices[0].message.content.strip()
+        return _complete(prompt, 0.3, 1600)
     except Exception as exc:
-        return _fallback_recommendations(df_profile) + f"\n\n[AI call failed, showing fallback. Error: {exc}]"
+        return _fallback_recommendations(df_profile) + f"\n\n[AI call failed, showing fallback. Error: {_safe_error(exc)}]"
 
 
 def build_df_profile(df: pd.DataFrame) -> Dict[str, Any]:
