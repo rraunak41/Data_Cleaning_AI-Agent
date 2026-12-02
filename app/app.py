@@ -22,15 +22,17 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from scripts.data_cleaning import clean_data
 from scripts.preprocessing import encode_categoricals, handle_outliers_iqr, scale_features
-from scripts.ai_agent import build_df_profile, generate_data_audit_summary, recommend_cleaning_strategies
+from scripts.ai_agent import build_df_profile, generate_data_audit_summary, recommend_cleaning_strategies, provider_config
 
 st.set_page_config(page_title="AI Data Cleaning Agent", layout="wide")
 
 # ---------- Sidebar ----------
 st.sidebar.title("⚙️ Configuration")
 
-api_key_set = bool(os.getenv("OPENAI_API_KEY")) and os.getenv("OPENAI_API_KEY") != "your_openai_api_key_here"
-st.sidebar.markdown("**OpenAI API Key:** " + ("🟢 Configured" if api_key_set else "🔴 Not set (fallback mode)"))
+provider, api_key, model, _ = provider_config()
+st.sidebar.markdown("**LLM API Key:** " + (f"🟢 {provider} configured" if api_key else "🔴 Not set (fallback mode)"))
+if provider:
+    st.sidebar.caption(f"Model: {model}")
 
 st.sidebar.markdown("---")
 st.sidebar.subheader("Database (optional)")
