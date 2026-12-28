@@ -16,23 +16,13 @@ from typing import Any, Dict, List, Optional
 
 import pandas as pd
 from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from scripts.data_cleaning import clean_data
-from scripts.preprocessing import encode_categoricals, handle_outliers_iqr, scale_features
+from scripts.pipeline import read_csv, preprocess_frame, records
 from scripts.ai_agent import build_df_profile, generate_data_audit_summary, recommend_cleaning_strategies
 
 app = FastAPI(title="AI Data Cleaning & Preprocessing Agent")
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
 
 # ---------- Pydantic schemas ----------
 
@@ -59,14 +49,14 @@ def health() -> Dict[str, str]:
 
 @app.post("/ingest")
 async def ingest(file: UploadFile = File(...)) -> Dict[str, Any]:
-    if not file.filename.endswith(".csv"):
+    if not (file.filename or "").lower().endswith(".csv"):
         raise HTTPException(status_code=400, detail="Only CSV files are supported.")
     try:
-        df = pd.read_csv(file.file)
-    except Exception as exc:
+        df = read_csv(file.file)
+    except ValueError as exc:
         raise HTTPException(status_code=400, detail=f"Failed to parse CSV: {exc}")
 
-    return {"row_count": len(df), "records": df.to_dict(orient="records")}
+    return {"row_count": len(df), "records": records(df)}
 
 
 @app.post("/clean")
@@ -75,8 +65,11 @@ def clean(payload: RecordsPayload) -> Dict[str, Any]:
     if df.empty:
         raise HTTPException(status_code=400, detail="No records provided.")
 
-    cleaned_df, metadata = clean_data(df)
-    return {"records": cleaned_df.to_dict(orient="records"), "metadata": metadata}
+    try:
+        cleaned_df, metadata = clean_data(df)
+    except ValueError as exc:
+        raise HTTPException(422, detail=str(exc)) from exc
+    return {"records": records(cleaned_df), "metadata": metadata}
 
 
 @app.post("/preprocess")
@@ -85,11 +78,12 @@ def preprocess(payload: PreprocessPayload) -> Dict[str, Any]:
     if df.empty:
         raise HTTPException(status_code=400, detail="No records provided.")
 
-    df, capped_counts = handle_outliers_iqr(df)
-    df = encode_categoricals(df)
-    df = scale_features(df, exclude_cols=payload.exclude_cols)
+    try:
+        df, capped_counts = preprocess_frame(df, payload.exclude_cols)
+    except ValueError as exc:
+        raise HTTPException(422, detail=str(exc)) from exc
 
-    return {"records": df.to_dict(orient="records"), "outliers_capped": capped_counts}
+    return {"records": records(df), "outliers_capped": capped_counts}
 
 
 @app.post("/ai-audit")

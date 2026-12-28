@@ -1,110 +1,54 @@
-"""
-data_cleaning.py
-------------------
-Deterministic (non-AI) data hygiene functions:
-  - Standardize column names to snake_case
-  - Normalize null-like strings ("", "nan", "None") to real NaN
-  - Strip whitespace from text columns
-  - Drop duplicate rows (ignoring surrogate/primary key columns)
-  - Impute missing values (median for numeric, mode for categorical)
-
-The main entry point is clean_data(), which returns the cleaned
-DataFrame plus a metadata dictionary describing what changed. The
-metadata is what powers the "before vs after" metric cards in the
-Streamlit dashboard.
-"""
-
+"""Normalize first, then deduplicate whole records and audit missing values."""
 import re
-from typing import Any, Dict, Tuple
 
-import numpy as np
 import pandas as pd
 
 NULL_LITERALS = {"", "nan", "none", "null", "na", "n/a"}
 
 
-def _to_snake_case(name: str) -> str:
-    name = name.strip()
-    name = re.sub(r"[^\w\s]", "_", name)     # non-alphanumeric -> underscore
-    name = re.sub(r"\s+", "_", name)          # spaces -> underscore
-    name = re.sub(r"(?<!^)(?=[A-Z])", "_", name)  # camelCase -> snake_case
-    name = re.sub(r"_+", "_", name)           # collapse multiple underscores
-    return name.strip("_").lower()
+def _to_snake_case(name):
+    name = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", str(name).strip())
+    return re.sub(r"[\W_]+", "_", name).strip("_").lower()
 
 
-def _standardize_columns(df: pd.DataFrame) -> pd.DataFrame:
+def _is_surrogate_key(name):
+    name = _to_snake_case(name)
+    return name == "id" or name.endswith("_id")
+
+
+def clean_data(df):
+    names = [_to_snake_case(c) for c in df.columns]
+    if not all(names) or len(names) != len(set(names)):
+        raise ValueError("Rename empty or overlapping column names before cleaning.")
     df = df.copy()
-    df.columns = [_to_snake_case(str(c)) for c in df.columns]
-    return df
-
-
-def _is_surrogate_key(col_name: str) -> bool:
-    """Columns that look like primary/foreign keys should be ignored when
-    deduplicating, since two legitimately different rows might otherwise
-    look identical once the ID column is dropped from comparison, or a
-    non-unique-looking ID could falsely cause rows to be treated as dupes."""
-    col_name = col_name.lower()
-    return col_name == "id" or col_name.endswith("_id")
-
-
-def _normalize_nulls(df: pd.DataFrame) -> pd.DataFrame:
-    df = df.copy()
-    for col in df.select_dtypes(include="object").columns:
-        df[col] = df[col].apply(
-            lambda v: np.nan if isinstance(v, str) and v.strip().lower() in NULL_LITERALS
-            else (v.strip() if isinstance(v, str) else v)
+    df.columns = names
+    for col in df.select_dtypes(include=["object", "string"]):
+        df[col] = df[col].map(
+            lambda v: (None if v.strip().lower() in NULL_LITERALS else v.strip())
+            if isinstance(v, str) else v
         )
-    return df
 
+    initial = len(df)
+    before = df.isna().sum()
+    df = df.drop_duplicates().copy()
+    audit = []
+    for col in names:
+        values = df[col]
+        missing = int(values.isna().sum())
+        action = "No change"
+        if missing:
+            if _is_surrogate_key(col) or missing == len(df):
+                action = "Review manually"
+            elif pd.api.types.is_numeric_dtype(values) and not pd.api.types.is_bool_dtype(values):
+                df[col] = values.fillna(values.median())
+                action = "Median"
+            else:
+                df[col] = values.fillna(values.mode().iloc[0])
+                action = "Mode"
+        remaining = int(df[col].isna().sum())
+        audit.append(dict(column=col, missing_before=int(before[col]), method=action,
+                          filled=missing - remaining, remaining=remaining))
 
-def _drop_duplicates_ignoring_keys(df: pd.DataFrame) -> Tuple[pd.DataFrame, int]:
-    compare_cols = [c for c in df.columns if not _is_surrogate_key(c)]
-    before = len(df)
-    df = df.drop_duplicates(subset=compare_cols if compare_cols else None)
-    dropped = before - len(df)
-    return df, dropped
-
-
-def _impute_missing(df: pd.DataFrame) -> pd.DataFrame:
-    df = df.copy()
-    for col in df.columns:
-        if _is_surrogate_key(col):
-            continue
-        if df[col].isna().sum() == 0:
-            continue
-
-        if pd.api.types.is_numeric_dtype(df[col]):
-            median_val = df[col].median()
-            df[col] = df[col].fillna(median_val)
-        else:
-            mode_series = df[col].mode(dropna=True)
-            fill_val = mode_series.iloc[0] if not mode_series.empty else "unknown"
-            df[col] = df[col].fillna(fill_val)
-    return df
-
-
-def clean_data(df: pd.DataFrame) -> Tuple[pd.DataFrame, Dict[str, Any]]:
-    """Run the full deterministic cleaning pipeline and return the cleaned
-    DataFrame along with a metadata dict summarizing the changes made."""
-
-    initial_rows = len(df)
-    nulls_before = int(df.isna().sum().sum())
-
-    df = _standardize_columns(df)
-    df = _normalize_nulls(df)
-    df, duplicates_dropped = _drop_duplicates_ignoring_keys(df)
-    df = _impute_missing(df)
-
-    nulls_after = int(df.isna().sum().sum())
-    final_rows = len(df)
-
-    metadata = {
-        "initial_rows": initial_rows,
-        "final_rows": final_rows,
-        "duplicates_dropped": duplicates_dropped,
-        "nulls_before": nulls_before,
-        "nulls_after": nulls_after,
-        "columns": list(df.columns),
-    }
-
-    return df, metadata
+    return df, dict(initial_rows=initial, final_rows=len(df),
+                    duplicates_dropped=initial - len(df), nulls_before=int(before.sum()),
+                    nulls_after=int(df.isna().sum().sum()), columns=names, audit=audit)
