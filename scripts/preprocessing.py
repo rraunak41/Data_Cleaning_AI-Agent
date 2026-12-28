@@ -17,9 +17,7 @@ import pandas as pd
 from sklearn.preprocessing import StandardScaler
 
 
-def _is_surrogate_key(col_name: str) -> bool:
-    col_name = col_name.lower()
-    return col_name == "id" or col_name.endswith("_id")
+from scripts.data_cleaning import _is_surrogate_key
 
 
 def handle_outliers_iqr(df: pd.DataFrame, factor: float = 1.5) -> Tuple[pd.DataFrame, Dict[str, int]]:
@@ -33,6 +31,8 @@ def handle_outliers_iqr(df: pd.DataFrame, factor: float = 1.5) -> Tuple[pd.DataF
     ]
 
     for col in numeric_cols:
+        if df[col].nunique() <= 2:
+            continue
         q1 = df[col].quantile(0.25)
         q3 = df[col].quantile(0.75)
         iqr = q3 - q1
@@ -57,14 +57,20 @@ def encode_categoricals(df: pd.DataFrame, columns: List[str] = None) -> pd.DataF
 
     if columns is None:
         columns = [
-            c for c in df.select_dtypes(include=["object", "category"]).columns
+            c for c in df.select_dtypes(include=["object", "string", "category"]).columns
             if not _is_surrogate_key(c)
         ]
 
     if not columns:
         return df
 
-    return pd.get_dummies(df, columns=columns, drop_first=True)
+    width = len(df.columns) + sum(df[c].nunique() for c in columns)
+    if width > 2000 or width * len(df) > 10_000_000:
+        raise ValueError("Too many encoded features. Exclude high-cardinality columns.")
+    result = pd.get_dummies(df, columns=columns, drop_first=True)
+    if not result.columns.is_unique:
+        raise ValueError("Encoded column names overlap. Rename the conflicting columns.")
+    return result
 
 
 def scale_features(df: pd.DataFrame, exclude_cols: List[str] = None) -> pd.DataFrame:

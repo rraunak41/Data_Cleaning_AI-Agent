@@ -1,9 +1,9 @@
 # AI Data Cleaning & Preprocessing Agent
 
-A simple, hybrid data pipeline that combines **deterministic** data cleaning
-(Pandas / Scikit-learn) with an **AI layer** (OpenAI) that explains what
-happened in plain English. Built to be easy to demo and explain in a
-fresher-level interview.
+Inspect messy CSV files, clean whole records, prepare features and download a JSON
+audit trail. Streamlit and FastAPI share the same transformations. The optional
+Groq or OpenAI integration explains results without receiving sample rows from
+the dashboard. The local report runs without credentials.
 
 ## Architecture (high level)
 
@@ -19,7 +19,7 @@ fresher-level interview.
                  │ (scripts/data_      │
                  │  cleaning.py)       │
                  │ - snake_case cols   │
-                 │ - dedupe (skip IDs) │
+                 │ - dedupe whole rows │
                  │ - null normalize    │
                  │ - median/mode fill  │
                  └──────────┬─────────┘
@@ -64,11 +64,12 @@ AI_Data_Cleaning/
 ├── .env.example
 ├── requirements.txt
 ├── README.md
-├── INTERVIEW_NOTES.md
+├── test_pipeline.py
 ├── scripts/
 │   ├── __init__.py
 │   ├── data_ingestion.py
 │   ├── data_cleaning.py
+│   ├── pipeline.py
 │   ├── preprocessing.py
 │   ├── ai_agent.py
 │   └── backend.py
@@ -106,8 +107,7 @@ Copy `.env.example` to `.env` and fill in your values:
 cp .env.example .env
 ```
 
-- `OPENAI_API_KEY` is optional — if left blank, the AI Audit tab still
-  works, just using a rule-based fallback summary instead of the LLM.
+- Leave both GROQ_API_KEY and OPENAI_API_KEY blank for a local audit. Groq takes precedence when both are configured.
 - `DB_*` variables are only needed if you want to test `ingest_db()`
   against a real PostgreSQL database.
 
@@ -144,23 +144,25 @@ Start-Process powershell -ArgumentList "uvicorn scripts.backend:app --reload --p
 streamlit run app/app.py
 ```
 
-## How to use it
+## Two-minute walkthrough
 
-1. Open the Streamlit app and upload any CSV (e.g. the classic Titanic
-   dataset works well for a demo — it has nulls, duplicates, outliers,
-   and categorical columns).
-2. Walk through the tabs in order: Ingestion → Cleaning → Preprocessing
-   → AI Audit → Export.
-3. Download the final processed CSV from the Export tab.
+1. Open **Sample orders** and compare orders 001 and 002. Their business values
+   match, but they represent distinct orders. A second copy of 002 is a duplicate.
+2. Select **Clean data**. Nine rows become eight. The audit explains how the missing
+   region and order value were filled. Compare missing values at import with the
+   normalized count, which includes the space-padded null marker.
+3. Select **Prepare features**. Leave returned protected. Inspect the one capped
+   order value, then remove the exclusion and watch the stale feature export disappear.
+4. Generate a local audit with both API keys unset. Download the cleaned CSV,
+   feature CSV and transformation log. Select Upload CSV to clear sample results.
 
-## Why this project is a good interview talking point
+## Scope and checks
 
-- Shows you understand the **difference between deterministic ETL logic
-  and AI-assisted analysis**, and when to use each.
-- Demonstrates **graceful degradation** — a production mindset (the app
-  never crashes just because an API key is missing).
-- Touches a realistic **full-stack slice**: ingestion, cleaning, feature
-  engineering, a REST API, and a UI.
+Run `python -m unittest -v` from the repository root. Tests exercise the CSV API,
+record identity, column collisions, missing values, feature expansion and dashboard state.
 
-See `INTERVIEW_NOTES.md` for deeper technical explanations and sample
-Q&A you can use to prepare.
+Review null markers and the ID naming convention (id or names ending in _id) for each
+dataset. Missing IDs and fully empty columns are left for review. Exclusions apply
+during preprocessing only. This app fits transformations on the supplied batch.
+For model evaluation, split first and fit imputation, encoding and scaling on training
+data only. Treat column names and metadata as potentially sensitive when enabling AI.

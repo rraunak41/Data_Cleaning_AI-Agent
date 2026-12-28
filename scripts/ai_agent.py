@@ -69,7 +69,7 @@ def _fallback_audit(metadata: Dict[str, Any]) -> str:
     lines.append(f"- Duplicates removed: {metadata.get('duplicates_dropped')}")
     lines.append(
         f"- Missing values: {metadata.get('nulls_before')} -> {metadata.get('nulls_after')} "
-        "(filled using median/mode imputation)"
+        "(IDs and entirely empty columns require manual review)"
     )
     lines.append(f"- Columns: {', '.join(metadata.get('columns', []))}")
     return "\n".join(lines)
@@ -78,14 +78,14 @@ def _fallback_audit(metadata: Dict[str, Any]) -> str:
 def generate_data_audit_summary(metadata: Dict[str, Any], sample_df: pd.DataFrame) -> str:
     """Produce an executive-style summary of the cleaning pass. Uses the
     LLM when available, otherwise a deterministic fallback."""
-    sample_preview = sample_df.head(5).to_dict(orient="records")
+    profile = build_df_profile(sample_df)
 
     prompt = f"""
 You are a data quality analyst. Write a short, executive-ready summary
 (4-6 sentences, plain English, no bullet lists) of a data cleaning run.
 
 Metadata: {metadata}
-Sample rows (first 5): {sample_preview}
+Column statistics: {profile}
 
 Mention: how many rows/duplicates were affected, how missing values
 were handled, and one practical observation about the data quality.
